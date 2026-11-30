@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Content Checker</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="page">
+    <header class="app-header">
+      <div class="brand-mark" aria-hidden="true">QA</div>
+      <div>
+        <h1>Content Checker</h1>
+        <p class="lead">Compare Word documents with live pages, in both directions: what the document has that the page is missing, and what the page shows that the document doesn't cover.</p>
+      </div>
+    </header>
+
+    <main>
+      <section class="card setup" aria-labelledby="setupTitle">
+        <h2 id="setupTitle" class="visually-hidden">Set up a comparison</h2>
+
+        <div class="step">
+          <span class="step-num">1</span>
+          <div class="step-body">
+            <h3>Add documents</h3>
+            <label id="dropZone" class="drop-zone" for="folderInput">
+              <svg class="drop-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-4 4m4-4 4 4M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <strong>Drop DOCX files or a folder here</strong>
+              <span>or click to browse · hold Ctrl to pick several · subfolders are included</span>
+              <input id="folderInput" type="file" accept=".docx" multiple>
+            </label>
+          </div>
+        </div>
+
+        <div class="step" id="urlStep" hidden>
+          <span class="step-num">2</span>
+          <div class="step-body">
+            <h3>Add the page URL for each document</h3>
+            <div id="fileList" class="file-list"></div>
+          </div>
+        </div>
+
+        <div class="setup-footer">
+          <p id="message" class="message" role="status"></p>
+          <button id="compareButton" class="btn btn-primary" disabled>
+            <span class="spinner" aria-hidden="true"></span>
+            <span class="btn-label">Compare content</span>
+          </button>
+        </div>
+      </section>
+
+      <section id="resultsSection" class="results" hidden aria-labelledby="resultsTitle">
+        <div class="results-bar">
+          <h2 id="resultsTitle">Results</h2>
+          <div class="results-actions">
+            <button id="exportWord" class="btn btn-primary">Download Word</button>
+            <button id="exportPdf" class="btn">Save as PDF</button>
+            <button id="clearButton" class="btn btn-ghost">Clear</button>
+          </div>
+        </div>
+
+        <div class="view-switch">
+          <div class="segmented" role="radiogroup" aria-label="Which check to show">
+            <button type="button" class="segment is-active" role="radio" aria-checked="true" data-view="both">Both checks</button>
+            <button type="button" class="segment" role="radio" aria-checked="false" data-view="doc">Document → website</button>
+            <button type="button" class="segment" role="radio" aria-checked="false" data-view="site">Website → document</button>
+          </div>
+          <p id="viewHint" class="view-hint"></p>
+        </div>
+
+        <div class="tabs" role="tablist" aria-label="Report views">
+          <button id="tabVisual" class="tab is-active" role="tab" aria-selected="true" aria-controls="visualPanel">Visual</button>
+          <button id="tabReport" class="tab" role="tab" aria-selected="false" aria-controls="reportPanel">Detailed report</button>
+        </div>
+
+        <div id="visualPanel" role="tabpanel" aria-labelledby="tabVisual">
+          <p id="printView" class="print-view"></p>
+          <div class="legend">
+            <span data-status="extra"><i class="dot extra"></i><b>Extra</b> on the website, not in the document (content needed)</span>
+            <span data-status="missing"><i class="dot missing"></i><b>Missing</b> in the document, not on the website (dashed line = where it belongs)</span>
+            <span data-status="modified"><i class="dot modified"></i><b>Modified</b> wording differs</span>
+            <span data-status="no text"><i class="dot no-text"></i><b>No text</b> a section with no copy at all</span>
+          </div>
+          <div id="visualResults"></div>
+        </div>
+
+        <div id="reportPanel" role="tabpanel" aria-labelledby="tabReport" hidden>
+          <div id="results"></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="app-footer">Document → website: exact wording, capitalization and punctuation. Website → document: text inside the page's &lt;main&gt;, ignoring capitalization; short labels must match a whole line of the document.</footer>
+  </div>
+
+  <dialog id="lightbox" class="lightbox" aria-label="Screenshot">
+    <div class="lightbox-bar">
+      <span id="lightboxTitle"></span>
+      <button id="lightboxClose" class="btn" autofocus>Close</button>
+    </div>
+    <div class="lightbox-body"><img id="lightboxImage" alt=""></div>
+  </dialog>
+
+  <script src="/app.js"></script>
+</body>
+</html>
