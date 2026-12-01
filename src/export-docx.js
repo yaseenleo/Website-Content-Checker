@@ -8,6 +8,7 @@ const { STATUS_COLORS } = require('./visual');
 const IMAGE_WIDTH = 600;
 const IMAGE_MAX_HEIGHT = 820;
 const COLUMNS = [6, 12, 34, 22, 26]; // percent widths
+const DISMISSED_FILL = '98A2B3';
 
 function cell(children, { width, fill, color, bold } = {}) {
   const paragraphs = (Array.isArray(children) ? children : [children]).map(item =>
@@ -37,14 +38,19 @@ function issueTable(issues) {
     const text = [];
     if (issue.docxText) text.push(labelled('Document', issue.docxText));
     if (issue.websiteText) text.push(labelled('Website', issue.websiteText));
+    // Reviewed and marked as not an issue: kept so its box in the screenshot
+    // is explained, but greyed out with nothing to do.
+    const status = issue.dismissed
+      ? cell([issue.status.toUpperCase(), 'NOT AN ISSUE'], { width: COLUMNS[1], fill: DISMISSED_FILL, color: 'FFFFFF', bold: true })
+      : cell(issue.status.toUpperCase(), { width: COLUMNS[1], fill: STATUS_COLORS[issue.status]?.slice(1), color: 'FFFFFF', bold: true });
     return new TableRow({
       cantSplit: true,
       children: [
         cell(issue.number ?? '', { width: COLUMNS[0], bold: true }),
-        cell(issue.status.toUpperCase(), { width: COLUMNS[1], fill: STATUS_COLORS[issue.status]?.slice(1), color: 'FFFFFF', bold: true }),
+        status,
         cell(text.length ? text : '', { width: COLUMNS[2] }),
-        cell(issue.note, { width: COLUMNS[3] }),
-        cell('', { width: COLUMNS[4] })
+        cell(issue.dismissed ? 'Marked as not an issue. Nothing to do.' : issue.note, { width: COLUMNS[3] }),
+        cell(issue.dismissed ? 'Not needed' : '', { width: COLUMNS[4], color: issue.dismissed ? '667085' : undefined })
       ]
     });
   });
@@ -60,7 +66,8 @@ function outlineTable(outline) {
   });
   const rows = outline.map((item, index) => {
     const ok = !item.issueNumbers.length;
-    const result = ok ? 'OK, matches the document' : `Items ${item.issueNumbers.join(', ')}`;
+    const marked = item.dismissedNumbers?.length ? `${ok ? ' ' : '; '}(${item.dismissedNumbers.join(', ')} marked as not an issue)` : '';
+    const result = (ok ? 'OK' : `Items ${item.issueNumbers.join(', ')}`) + marked;
     return new TableRow({
       cantSplit: true,
       children: [
@@ -111,6 +118,10 @@ const NO_ISSUES = {
 
 async function buildVisualDocx(results, view = 'both') {
   if (!VIEW_STATUSES[view]) view = 'both';
+  const issuesOf = visual => visual && !visual.error && Array.isArray(visual.sections)
+    ? [...visual.sections.flatMap(section => section.issues), ...(visual.pageMeta || []), ...(visual.unplaced || [])]
+    : [];
+  const hasDismissed = results.some(result => issuesOf(result.visual).some(issue => issue.dismissed));
   const children = [
     new Paragraph({ heading: HeadingLevel.TITLE, children: [new TextRun('Website content review')] }),
     new Paragraph({ children: [new TextRun({ text: `Generated ${new Date().toLocaleString()}`, color: '667085', size: 18 })] }),
@@ -124,6 +135,10 @@ async function buildVisualDocx(results, view = 'both') {
           new TextRun({ text: LEGEND[status][1], bold: true, color: STATUS_COLORS[status].slice(1) }),
           new TextRun(LEGEND[status][0])
         ]),
+        ...(hasDismissed ? [
+          new TextRun({ text: 'Grey (NOT AN ISSUE)', bold: true, color: DISMISSED_FILL }),
+          new TextRun(' = reviewed and fine as it is; nothing to do. ')
+        ] : []),
         new TextRun('Use the last column to write the content.')
       ]
     })
@@ -141,10 +156,12 @@ async function buildVisualDocx(results, view = 'both') {
       children.push(new Paragraph({ children: [new TextRun({ text: result.error || visual?.error || 'No visual report for this page.', color: 'B42318' })] }));
       return;
     }
-    const total = visual.sections.reduce((sum, section) => sum + section.issues.length, 0) + visual.pageMeta.length + visual.unplaced.length;
+    const total = issuesOf(visual).filter(issue => !issue.dismissed).length;
+    const markedCount = issuesOf(visual).length - total;
+    const markedNote = markedCount ? ` ${markedCount} item(s) marked as not an issue.` : '';
     children.push(new Paragraph({
       spacing: { after: 200 },
-      children: [new TextRun({ text: total ? `${total} item(s) need attention.` : NO_ISSUES[view], bold: true })]
+      children: [new TextRun({ text: (total ? `${total} item(s) need attention.` : NO_ISSUES[view]) + markedNote, bold: true })]
     }));
 
     (result.warnings || []).forEach(text => children.push(new Paragraph({ children: [new TextRun({ text, color: '7A4D00', size: 18 })] })));

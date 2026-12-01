@@ -39,7 +39,7 @@ const VIEWS = {
     stats: ['extra', 'modified', 'no text']
   }
 };
-const STAT_LABELS = { missing: 'Missing', modified: 'Modified', extra: 'Extra', 'no text': 'No text', hidden: 'Hidden', matched: 'Matched' };
+const STAT_LABELS = { missing: 'Missing', modified: 'Modified', extra: 'Extra', 'no text': 'No text', hidden: 'Hidden', matched: 'Matched', dismissed: 'Not an issue' };
 let currentView = 'both';
 const inView = status => VIEWS[currentView].issues.includes(status);
 
@@ -182,6 +182,7 @@ compareButton.addEventListener('click', async () => {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || 'The comparison failed.');
     lastResults = data.results;
+    reportFilters = {};
     renderVisual(lastResults);
     renderReport(lastResults);
     resultsSection.hidden = false;
@@ -199,6 +200,7 @@ $('#clearButton').addEventListener('click', () => {
   reportResults.innerHTML = '';
   visualResults.innerHTML = '';
   lastResults = [];
+  reportFilters = {};
   resultsSection.hidden = true;
 });
 
@@ -250,13 +252,84 @@ segments.forEach(segment => {
 });
 setView('both');
 
+// ---------------------------------------------------------------- Not an issue
+
+// Items the reviewer marked as fine as they are, per page URL. Kept in this
+// browser, so they are still marked when the same page is checked again.
+const DISMISS_STORE = 'content-checker-dismissed';
+let dismissed = loadDismissed();
+let reportFilters = {};
+
+function loadDismissed() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(DISMISS_STORE) || '{}');
+    return Object.fromEntries(Object.entries(saved).map(([url, keys]) => [url, new Set(Array.isArray(keys) ? keys : [])]));
+  } catch {
+    return {};
+  }
+}
+
+function saveDismissed() {
+  try {
+    const data = Object.fromEntries(Object.entries(dismissed).filter(([, keys]) => keys.size).map(([url, keys]) => [url, [...keys]]));
+    localStorage.setItem(DISMISS_STORE, JSON.stringify(data));
+  } catch {
+    // Storage blocked (private window): marks last until the page is reloaded.
+  }
+}
+
+// The same item gets the same key in the Visual tab, the Detailed report and later runs.
+// "where" separates the same text found in two places (extra: the heading above it).
+const issueKey = (status, docxText, websiteText, where) => [status, docxText || '', websiteText || '', where || ''].join('␟');
+const extraKey = (text, section) => issueKey('extra', '', text, section);
+const visualKey = (issue, section) => {
+  if (issue.status === 'extra') return extraKey(issue.websiteText, issue.section);
+  if (issue.status === 'no text') return issueKey('no text', '', '', `${section?.heading}|${section?.sectionId}`);
+  return issueKey(issue.status, issue.docxText, issue.websiteText);
+};
+const isDismissed = (result, key) => Boolean(dismissed[result.url]?.has(key));
+
+function toggleDismissed(result, key, button) {
+  const keys = dismissed[result.url] || (dismissed[result.url] = new Set());
+  if (keys.has(key)) keys.delete(key);
+  else keys.add(key);
+  saveDismissed();
+
+  // Redraw both tabs, keeping the scroll position and the focus on the same button.
+  const panel = button.closest('[role="tabpanel"]');
+  const id = button.dataset.dismiss;
+  const scroll = window.scrollY;
+  renderVisual(lastResults);
+  renderReport(lastResults);
+  window.scrollTo(0, scroll);
+  [...panel.querySelectorAll('[data-dismiss]')].find(other => other.dataset.dismiss === id)?.focus({ preventScroll: true });
+}
+
+function dismissButton(result, pageIndex, key, isOff) {
+  const button = make('button', 'dismiss-btn', isOff ? 'Undo' : 'Not an issue');
+  button.type = 'button';
+  button.dataset.dismiss = `${pageIndex}|${key}`;
+  button.title = isOff ? 'Put this item back on the list of issues' : 'Mark this item as reviewed and fine as it is';
+  button.addEventListener('click', () => toggleDismissed(result, key, button));
+  return button;
+}
+
 // ---------------------------------------------------------------- Shared page card
 
+// Open issues per status for the current view; marked items are counted separately.
 function countIssues(result) {
-  const visual = result.visual || {};
-  const counts = { ...result.counts, 'no text': 0 };
-  (visual.sections || []).forEach(section => section.issues.forEach(issue => {
-    if (issue.status === 'no text') counts['no text'] += 1;
+  const counts = { matched: result.counts?.matched || 0, hidden: result.counts?.hidden || 0, missing: 0, modified: 0, extra: 0, 'no text': 0, dismissed: 0 };
+  const tally = (status, key) => {
+    if (!inView(status)) return;
+    if (isDismissed(result, key)) counts.dismissed += 1;
+    else counts[status] += 1;
+  };
+  (result.rows || []).forEach(row => {
+    if (row.status === 'missing' || row.status === 'modified') tally(row.status, issueKey(row.status, row.docx?.text, row.website?.text));
+  });
+  (result.extra || []).forEach(item => tally('extra', extraKey(item.text, item.section)));
+  (result.visual?.sections || []).forEach(section => section.issues.forEach(issue => {
+    if (issue.status === 'no text') tally('no text', visualKey(issue, section));
   }));
   return counts;
 }
@@ -276,7 +349,7 @@ function pageCard(result, showStats) {
   if (showStats && !result.error) {
     const counts = countIssues(result);
     const stats = make('div', 'stats');
-    VIEWS[currentView].stats.forEach(status => {
+    [...VIEWS[currentView].stats, ...(counts.dismissed ? ['dismissed'] : [])].forEach(status => {
       const stat = make('div', `stat ${css(status)}`);
       stat.append(make('b', '', counts[status] || 0), make('span', '', STAT_LABELS[status]));
       stats.append(stat);
@@ -292,18 +365,19 @@ function pageCard(result, showStats) {
 
 // ---------------------------------------------------------------- Visual tab
 
-function issueTable(issues) {
+function issueTable(issues, result, pageIndex) {
   const table = make('table', 'issue-table');
   const head = make('tr');
   ['#', 'Status', 'Text', 'What to do'].forEach(title => head.append(make('th', '', title)));
   table.createTHead().append(head);
   const body = table.createTBody();
   issues.forEach(issue => {
-    const row = make('tr');
+    const row = make('tr', issue.dismissed ? 'is-dismissed' : '');
     const num = make('td');
     if (issue.number !== undefined) num.append(make('span', `issue-num ${css(issue.status)}`, issue.number));
-    const status = make('td');
+    const status = make('td', 'issue-status');
     status.append(pill(issue.status));
+    if (issue.dismissed) status.append(pill('dismissed', 'Not an issue'));
     const text = make('td', 'issue-text');
     [['DOCUMENT', issue.docxText], ['WEBSITE', issue.websiteText]].forEach(([label, value]) => {
       if (!value) return;
@@ -312,7 +386,10 @@ function issueTable(issues) {
       text.append(line);
     });
     if (!text.childNodes.length) text.append(make('span', 'row-type', '—'));
-    row.append(num, status, text, make('td', 'issue-note', issue.note));
+    const note = make('td', 'issue-note');
+    note.append(make('div', '', issue.dismissed ? 'Marked as not an issue. Nothing to do.' : issue.note));
+    note.append(dismissButton(result, pageIndex, issue.key, issue.dismissed));
+    row.append(num, status, text, note);
     body.append(row);
   });
   return table;
@@ -334,11 +411,9 @@ function outlineBlock(visual, pageIndex) {
     const shot = visual.sections.find(section => section.sectionId === item.sectionId);
     const seg = make('span', 'bar-seg');
     seg.style.flex = '1';
-    if (shot) {
-      const order = ['no text', 'missing', 'modified', 'extra'];
-      const worst = order.find(status => shot.issues.some(issue => issue.status === status));
-      seg.classList.add(css(worst));
-    }
+    const order = ['no text', 'missing', 'modified', 'extra'];
+    const worst = shot && order.find(status => shot.issues.some(issue => issue.status === status && !issue.dismissed));
+    if (worst) seg.classList.add(css(worst));
     bar.append(seg);
   });
   block.append(bar);
@@ -351,8 +426,14 @@ function outlineBlock(visual, pageIndex) {
     entry.append(make('span', 'outline-num', index + 1), make('span', 'outline-name', item.heading || 'Untitled section'));
     entry.title = item.heading;
     if (shot) {
-      const statuses = ISSUE_STATUSES.filter(status => shot.issues.some(issue => issue.status === status));
-      statuses.forEach(status => entry.append(pill(status, `${shot.issues.filter(issue => issue.status === status).length} ${status}`)));
+      const open = shot.issues.filter(issue => !issue.dismissed);
+      if (!open.length) entry.append(pill('ok', 'OK'));
+      ISSUE_STATUSES.forEach(status => {
+        const count = open.filter(issue => issue.status === status).length;
+        if (count) entry.append(pill(status, `${count} ${status}`));
+      });
+      const marked = shot.issues.length - open.length;
+      if (marked) entry.append(pill('dismissed', `${marked} not an issue`));
       entry.type = 'button';
       entry.addEventListener('click', () => document.getElementById(`shot-${pageIndex}-${item.sectionId}`)?.scrollIntoView({ behavior: 'smooth' }));
     } else {
@@ -367,18 +448,30 @@ function outlineBlock(visual, pageIndex) {
 
 // The visual report limited to the current view. A section with issues from
 // both checks has a screenshot per check, so the boxes match the table.
-function viewVisual(visual) {
+// Each issue also gets its key and whether it is marked as not an issue.
+function viewVisual(visual, result) {
+  const mark = (issue, section) => {
+    const key = visualKey(issue, section);
+    return { ...issue, key, dismissed: isDismissed(result, key) };
+  };
   const sections = visual.sections.map(({ views, ...section }) => {
-    const issues = section.issues.filter(issue => inView(issue.status));
+    const issues = section.issues.filter(issue => inView(issue.status)).map(issue => mark(issue, section));
     if (!issues.length) return null;
     return { ...section, ...(currentView !== 'both' && views?.[currentView]), issues };
   }).filter(Boolean);
-  const kept = new Set(sections.flatMap(section => section.issues.map(issue => issue.number)));
+  const numbers = dismissedState => new Set(sections.flatMap(section => section.issues
+    .filter(issue => issue.dismissed === dismissedState).map(issue => issue.number)));
+  const open = numbers(false);
+  const marked = numbers(true);
   return {
-    outline: (visual.outline || []).map(item => ({ ...item, issueNumbers: item.issueNumbers.filter(number => kept.has(number)) })),
+    outline: (visual.outline || []).map(item => ({
+      ...item,
+      issueNumbers: item.issueNumbers.filter(number => open.has(number)),
+      dismissedNumbers: item.issueNumbers.filter(number => marked.has(number))
+    })),
     sections,
-    pageMeta: visual.pageMeta.filter(issue => inView(issue.status)),
-    unplaced: visual.unplaced.filter(issue => inView(issue.status))
+    pageMeta: visual.pageMeta.filter(issue => inView(issue.status)).map(issue => mark(issue)),
+    unplaced: visual.unplaced.filter(issue => inView(issue.status)).map(issue => mark(issue))
   };
 }
 
@@ -392,7 +485,7 @@ function renderVisual(results) {
   visualResults.innerHTML = '';
   results.forEach((result, pageIndex) => {
     const { card, body } = pageCard(result, true);
-    const visual = result.visual?.sections && !result.visual.error ? viewVisual(result.visual) : result.visual;
+    const visual = result.visual?.sections && !result.visual.error ? viewVisual(result.visual, result) : result.visual;
     if (result.error || !visual || visual.error) {
       const reason = result.error || visual?.error
         || 'No screenshot data was returned. The checker server is probably an older copy: stop it (Ctrl+C), run "npm start" again, then rerun the comparison.';
@@ -401,13 +494,17 @@ function renderVisual(results) {
       return;
     }
 
-    const total = visual.sections.reduce((sum, section) => sum + section.issues.length, 0) + visual.pageMeta.length + visual.unplaced.length;
-    if (!total) body.append(make('p', 'notice ok', NO_ISSUES[currentView]));
+    const all = [...visual.sections.flatMap(section => section.issues), ...visual.pageMeta, ...visual.unplaced];
+    const markedCount = all.filter(issue => issue.dismissed).length;
+    if (all.length === markedCount) {
+      const note = markedCount ? ` ${markedCount} item(s) marked as not an issue.` : '';
+      body.append(make('p', 'notice ok', NO_ISSUES[currentView] + note));
+    }
     if (visual.outline?.length) body.append(outlineBlock(visual, pageIndex));
 
     if (visual.pageMeta.length) {
       const block = make('section', 'shot-section');
-      block.append(make('h4', 'block-title', 'Page title and description'), issueTable(visual.pageMeta));
+      block.append(make('h4', 'block-title', 'Page title and description'), issueTable(visual.pageMeta, result, pageIndex));
       body.append(block);
     }
 
@@ -421,9 +518,11 @@ function renderVisual(results) {
       h4.append(document.createTextNode(section.heading));
       head.append(h4);
       ISSUE_STATUSES.forEach(status => {
-        const count = section.issues.filter(issue => issue.status === status).length;
+        const count = section.issues.filter(issue => issue.status === status && !issue.dismissed).length;
         if (count) head.append(pill(status, `${count} ${status}`));
       });
+      const marked = section.issues.filter(issue => issue.dismissed).length;
+      if (marked) head.append(pill('dismissed', `${marked} not an issue`));
 
       const shot = make('button', 'shot');
       shot.type = 'button';
@@ -436,13 +535,13 @@ function renderVisual(results) {
       shot.append(image);
       shot.addEventListener('click', () => openLightbox(image.src, section.heading));
 
-      block.append(head, shot, issueTable(section.issues));
+      block.append(head, shot, issueTable(section.issues, result, pageIndex));
       body.append(block);
     });
 
     if (visual.unplaced.length) {
       const block = make('section', 'shot-section');
-      block.append(make('h4', 'block-title', 'Could not be located on the page'), issueTable(visual.unplaced));
+      block.append(make('h4', 'block-title', 'Could not be located on the page'), issueTable(visual.unplaced, result, pageIndex));
       body.append(block);
     }
     visualResults.append(card);
@@ -461,20 +560,25 @@ lightbox.addEventListener('click', event => { if (event.target === lightbox) lig
 // ---------------------------------------------------------------- Detailed report tab
 
 // [key, label, test, views the chip appears in]
+// Status filters list open issues; items marked as not an issue have their own chip.
 const FILTERS = [
-  ['issues', 'Issues only', row => ['missing', 'modified', 'extra'].includes(row.status), ['both', 'doc', 'site']],
+  ['issues', 'Issues only', row => !row.dismissed && ['missing', 'modified', 'extra'].includes(row.status), ['both', 'doc', 'site']],
   ['all', 'All', () => true, ['both', 'doc']],
-  ['missing', 'Missing', row => row.status === 'missing', ['both', 'doc']],
-  ['modified', 'Modified', row => row.status === 'modified', ['both', 'doc', 'site']],
-  ['extra', 'Extra', row => row.status === 'extra', ['both', 'site']],
+  ['missing', 'Missing', row => !row.dismissed && row.status === 'missing', ['both', 'doc']],
+  ['modified', 'Modified', row => !row.dismissed && row.status === 'modified', ['both', 'doc', 'site']],
+  ['extra', 'Extra', row => !row.dismissed && row.status === 'extra', ['both', 'site']],
   ['hidden', 'Hidden', row => row.status === 'hidden', ['both', 'doc']],
-  ['matched', 'Matched', row => row.status === 'matched', ['both', 'doc']]
+  ['matched', 'Matched', row => row.status === 'matched', ['both', 'doc']],
+  ['dismissed', 'Not an issue', row => row.dismissed, ['both', 'doc', 'site']]
 ];
 
-function reportRow(status, label, docxText, websiteText) {
-  const row = make('div', 'row');
+// action: { result, pageIndex, key, dismissed } for rows that can be marked as not an issue.
+function reportRow(status, label, docxText, websiteText, action) {
+  const row = make('div', `row${action?.dismissed ? ' is-dismissed' : ''}`);
   const meta = make('div', 'row-meta');
   meta.append(pill(status), make('span', 'row-type', label));
+  if (action?.dismissed) meta.append(pill('dismissed', 'Not an issue'));
+  if (action) meta.append(dismissButton(action.result, action.pageIndex, action.key, action.dismissed));
   const box = (title, text) => {
     const node = make('div', `row-text${text ? '' : ' empty'}`);
     node.append(make('b', '', title), document.createTextNode(text || '—'));
@@ -486,7 +590,7 @@ function reportRow(status, label, docxText, websiteText) {
 
 function renderReport(results) {
   reportResults.innerHTML = '';
-  results.forEach(result => {
+  results.forEach((result, pageIndex) => {
     const { card, body } = pageCard(result, true);
     if (result.error) {
       body.append(make('p', 'notice error', result.error));
@@ -499,10 +603,16 @@ function renderReport(results) {
     // they are page text worded differently from the document.
     const showDoc = currentView !== 'site';
     const showSite = currentView !== 'doc';
+    const makeEntry = (status, direction, row, item) => {
+      if (status !== 'missing' && status !== 'modified' && status !== 'extra') return { status, direction, row, item };
+      const key = row ? issueKey(status, row.docx?.text, row.website?.text) : extraKey(item.text, item.section);
+      const dismissed = isDismissed(result, key);
+      return { status, direction, row, item, dismissed, action: { result, pageIndex, key, dismissed } };
+    };
     const rows = [
-      ...(showDoc ? result.rows.map(row => ({ status: row.status, direction: 'doc', row })) : []),
-      ...(currentView === 'site' ? result.rows.filter(row => row.status === 'modified').map(row => ({ status: 'modified', direction: 'site', row })) : []),
-      ...(showSite ? result.extra.map(item => ({ status: 'extra', direction: 'site', item })) : [])
+      ...(showDoc ? result.rows.map(row => makeEntry(row.status, 'doc', row)) : []),
+      ...(currentView === 'site' ? result.rows.filter(row => row.status === 'modified').map(row => makeEntry('modified', 'site', row)) : []),
+      ...(showSite ? result.extra.map(item => makeEntry('extra', 'site', null, item)) : [])
     ];
     const filters = make('div', 'filters');
     filters.setAttribute('role', 'group');
@@ -510,6 +620,9 @@ function renderReport(results) {
     const content = make('div');
 
     const draw = key => {
+      // A chip can disappear (e.g. "Not an issue" after the last Undo): fall back.
+      if (!filters.querySelector(`.chip[data-filter="${key}"]`)) key = 'issues';
+      reportFilters[pageIndex] = key;
       const test = FILTERS.find(([name]) => name === key)[2];
       filters.querySelectorAll('.chip').forEach(chip => {
         chip.classList.toggle('is-active', chip.dataset.filter === key);
@@ -524,7 +637,7 @@ function renderReport(results) {
         docBlock.append(make('h4', 'block-title', 'Document → website'),
           make('p', 'block-hint', 'Sentences from the document and whether the page has them. Hidden = on the page but not visible (closed tab or accordion).'));
         if (!docRows.length) docBlock.append(make('p', 'empty-state', 'Nothing to show for this filter.'));
-        docRows.forEach(({ row }) => docBlock.append(reportRow(row.status, row.docx?.type || 'content', row.docx?.text, row.website?.text)));
+        docRows.forEach(({ row, action }) => docBlock.append(reportRow(row.status, row.docx?.type || 'content', row.docx?.text, row.website?.text, action)));
         content.append(docBlock);
       }
 
@@ -539,33 +652,35 @@ function renderReport(results) {
 
         const modifiedRows = siteRows.filter(entry => entry.row);
         if (modifiedRows.length) siteBlock.append(make('p', 'group-title', 'Worded differently from the document'));
-        modifiedRows.forEach(({ row }) => siteBlock.append(reportRow('modified', row.docx?.type || 'content', row.docx?.text, row.website?.text)));
+        modifiedRows.forEach(({ row, action }) => siteBlock.append(reportRow('modified', row.docx?.type || 'content', row.docx?.text, row.website?.text, action)));
 
         let section;
-        siteRows.filter(entry => entry.item).forEach(({ item }) => {
+        siteRows.filter(entry => entry.item).forEach(({ item, action }) => {
           if (item.section !== section) {
             section = item.section;
             siteBlock.append(make('p', 'group-title', section || 'Before the first heading'));
           }
           const times = (item.alsoAt?.length || 0) + 1;
           const where = `${item.kind}${item.visible ? '' : ' · not visible'}${times > 1 ? ` · ${times}×` : ''}`;
-          siteBlock.append(reportRow('extra', where, null, item.text));
+          siteBlock.append(reportRow('extra', where, null, item.text, action));
         });
         content.append(siteBlock);
       }
     };
 
     FILTERS.filter(filter => filter[3].includes(currentView)).forEach(([key, label, test]) => {
+      const count = rows.filter(test).length;
+      if (key === 'dismissed' && !count) return;
       const chip = make('button', 'chip', label);
       chip.type = 'button';
       chip.dataset.filter = key;
-      chip.append(make('span', 'count', rows.filter(test).length));
+      chip.append(make('span', 'count', count));
       chip.addEventListener('click', () => draw(key));
       filters.append(chip);
     });
 
     body.append(filters, content);
-    draw('issues');
+    draw(reportFilters[pageIndex] || 'issues');
     reportResults.append(card);
   });
 }
@@ -584,10 +699,13 @@ $('#exportWord').addEventListener('click', async event => {
   const label = button.textContent;
   button.textContent = 'Creating Word file…';
   try {
-    // Export what the current view shows.
-    const payload = lastResults.map(({ fileName, url, error, visual, warnings }) => ({
-      fileName, url, error, warnings,
-      visual: visual?.sections && !visual.error ? viewVisual(visual) : visual
+    // Export what the current view shows, including items marked as not an issue.
+    const payload = lastResults.map(result => ({
+      fileName: result.fileName,
+      url: result.url,
+      error: result.error,
+      warnings: result.warnings,
+      visual: result.visual?.sections && !result.visual.error ? viewVisual(result.visual, result) : result.visual
     }));
     const response = await fetch('/api/export-docx', {
       method: 'POST',

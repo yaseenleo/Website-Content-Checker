@@ -15,6 +15,7 @@
   --missing: #d92d20;   --missing-soft: #ffeceb;
   --extra: #2563eb;     --extra-soft: #e8efff;
   --no-text: #7a5af8;   --no-text-soft: #f1edff;
+  --dismissed: #475467; --dismissed-soft: #eaecf0;
 
   --radius: 12px;
   --shadow: 0 1px 2px #1018280a, 0 4px 16px #10182808;
@@ -110,6 +111,7 @@ a { color: var(--accent); }
 .pill.extra { color: var(--extra); background: var(--extra-soft); }
 .pill.no-text { color: var(--no-text); background: var(--no-text-soft); }
 .pill.ok { color: var(--matched); background: var(--matched-soft); }
+.pill.dismissed { color: var(--dismissed); background: var(--dismissed-soft); }
 
 /* Page card */
 .page-card { margin-bottom: 22px; overflow: hidden; }
@@ -121,7 +123,7 @@ a { color: var(--accent); }
 .stat b { font-size: 18px; line-height: 1.2; }
 .stat span { font-size: 10px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
 .stat.missing b { color: var(--missing); } .stat.extra b { color: var(--extra); } .stat.modified b { color: var(--modified); }
-.stat.no-text b { color: var(--no-text); } .stat.matched b { color: var(--matched); } .stat.hidden b { color: var(--hidden); }
+.stat.no-text b { color: var(--no-text); } .stat.dismissed b { color: var(--dismissed); } .stat.matched b { color: var(--matched); } .stat.hidden b { color: var(--hidden); }
 .page-body { padding: 18px 20px 20px; }
 .notice { margin: 0 0 14px; padding: 10px 12px; border-radius: 8px; font-size: 13px; overflow-wrap: anywhere; }
 .notice.warn { background: #fff7e0; color: #7a4d00; border: 1px solid #f3dfa6; }
@@ -159,6 +161,18 @@ button.outline-item:hover { border-color: var(--border-strong); background: var(
 .issue-text div + div { margin-top: 4px; }
 .issue-text b { color: var(--muted); font-size: 10px; letter-spacing: .05em; margin-right: 4px; }
 .issue-note { color: #475467; }
+.issue-status .pill { display: flex; width: max-content; max-width: 100%; white-space: normal; }
+.issue-status .pill + .pill { margin-top: 4px; }
+
+/* Not an issue */
+.dismiss-btn { margin-top: 6px; padding: 3px 9px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--muted); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.dismiss-btn:hover { background: var(--surface-2); color: var(--text); }
+.dismiss-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.issue-table tr.is-dismissed td { background: var(--surface-2); }
+.issue-table tr.is-dismissed .issue-text, .issue-table tr.is-dismissed .issue-note > div { color: var(--muted); }
+.issue-table tr.is-dismissed .issue-num { opacity: .55; }
+.row.is-dismissed .row-text { color: var(--muted); }
+.row-meta .dismiss-btn { margin-top: 2px; }
 
 /* Detailed report */
 .filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
@@ -212,5 +226,6 @@ button.outline-item:hover { border-color: var(--border-strong); background: var(
   .page-body { padding: 10px 0 0; }
   .shot-section { break-inside: avoid-page; }
   .shot { border: 1px solid #ccc; }
+  .dismiss-btn { display: none !important; }
   * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }

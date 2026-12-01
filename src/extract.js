@@ -34,6 +34,10 @@ function spacedText($, element) {
   return clone.text();
 }
 
+// Writers put buttons that sit side by side on one line, separated by tabs
+// or a run of spaces ("GET FREE QUOTE<tab>CALL"). Each one is its own item.
+const WIDE_GAP = /\t+|[  ]{3,}/;
+
 // Keep meaningful content blocks in their document order.
 function rawBlocksFromHtml(html, cheerio, rootSelector = 'body') {
   const $ = cheerio.load(html);
@@ -50,11 +54,12 @@ function rawBlocksFromHtml(html, cheerio, rootSelector = 'body') {
     if (!text) return;
     // Lines as shown in Word (split at line breaks), used to match short
     // website labels such as a card title.
-    const lines = raw.split('\n').map(cleanText).filter(Boolean);
+    const lines = raw.split('\n').flatMap(line => line.split(WIDE_GAP)).map(cleanText).filter(Boolean);
+    const parts = raw.split(WIDE_GAP).map(cleanText).filter(Boolean);
 
     let type = element.tagName.toLowerCase();
     if (type === 'td' || type === 'th') type = 'table cell';
-    blocks.push({ type, text, lines });
+    blocks.push({ type, text, lines, parts });
   });
 
   return blocks;
@@ -76,7 +81,8 @@ async function extractDocxContent(buffer, mammoth, cheerio) {
       index += 1;
     } else {
       // "Free Proof | Rapid Production" lists are shown as separate items on the page.
-      current.text.split(/\s+\|\s+/)
+      (current.parts || [current.text])
+        .flatMap(part => part.split(/\s+\|\s+/))
         .flatMap(splitSentences)
         // Bare list numbers ("2.") come from Word numbering, not page copy.
         .filter(text => !/^\d+[.)]?$/.test(text))
@@ -205,28 +211,48 @@ async function findAndHighlight(page, sentence) {
     // Prefer a visible occurrence inside <main> (pages repeat text in the
     // header, footer and mobile-only markup), then any visible one.
     const main = document.querySelector('main') || document.body;
+    // Text typed in capitals in the document ("CHAT NOW") is a label whose
+    // capitals are only styling, so it also matches "Chat Now" on the page.
+    const letters = needle.match(/\p{L}/gu) || [];
+    const ignoreCase = letters.length >= 2 && needle === needle.toUpperCase() && needle !== needle.toLowerCase();
+    const occurrences = [];
+    if (ignoreCase) {
+      const pattern = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
+      for (let found = pattern.exec(index.text); found; found = pattern.exec(index.text)) {
+        occurrences.push([found.index, found[0].length]);
+        pattern.lastIndex = found.index + 1;
+      }
+    } else {
+      for (let start = index.text.indexOf(needle); start >= 0; start = index.text.indexOf(needle, start + 1)) {
+        occurrences.push([start, needle.length]);
+      }
+    }
+
     let firstHidden = -1;
     let fallback = -1;
     let chosen = -1;
-    for (let start = index.text.indexOf(needle); start >= 0; start = index.text.indexOf(needle, start + 1)) {
+    let length = needle.length;
+    for (const [start, size] of occurrences) {
       let visible = true;
-      for (let offset = start; offset < start + needle.length; offset += 1) {
+      for (let offset = start; offset < start + size; offset += 1) {
         if (!index.map[offset].visible) { visible = false; break; }
       }
       if (!visible) {
         if (firstHidden < 0) firstHidden = start;
       } else if (main.contains(index.map[start].node)) {
         chosen = start;
+        length = size;
         break;
       } else if (fallback < 0) {
         fallback = start;
+        length = size;
       }
     }
     if (chosen < 0) chosen = fallback;
     if (chosen < 0) return { status: firstHidden >= 0 ? 'hidden' : 'missing' };
 
     const first = index.map[chosen];
-    const last = index.map[chosen + needle.length - 1];
+    const last = index.map[chosen + length - 1];
     const range = document.createRange();
     range.setStart(first.node, first.offset);
     range.setEnd(last.node, last.offset + 1);

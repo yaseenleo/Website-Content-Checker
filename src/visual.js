@@ -65,6 +65,8 @@ function collectIssues(report) {
       status: 'extra',
       docxText: '',
       websiteText: item.text,
+      // The heading above the text, so the same text in two sections stays two items.
+      section: item.section || '',
       note: (item.kind === 'button/link' ? 'Button or link label on the website, but not in the document.' : NOTES.extra)
         + (times > 1 ? ` Appears ${times} times in this section.` : ''),
       target: { block: item.blockIndex },
